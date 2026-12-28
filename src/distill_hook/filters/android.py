@@ -7,7 +7,12 @@ from .base import FilterResult, OutputFilter, is_error_line
 
 
 _LOCAL_PATH = r"(?:\./(?:[\w.-]+/)*)?"
-GRADLE_COMMAND = re.compile(rf"^(?:gradle|{_LOCAL_PATH}gradlew)(?=\s|$)")
+# Match a literal executable only. Spaces need quoting or a shell escape.
+_ABSOLUTE_WRAPPER = (
+    r"/(?:(?:[\w.@+~,-]|\\ )+/+)*gradlew"
+    r"""|(?P<quote>["'])/(?:[\w.@+~, ()-]+/+)*gradlew(?P=quote)"""
+)
+GRADLE_COMMAND = re.compile(rf"^(?:gradle|{_LOCAL_PATH}gradlew|{_ABSOLUTE_WRAPPER})(?=\s|$)")
 KTLINT_COMMAND = re.compile(
     rf"^(?:{_LOCAL_PATH}ktlint(?:\.jar)?|java\s+-jar\s+{_LOCAL_PATH}ktlint\.jar)(?=\s|$)"
 )

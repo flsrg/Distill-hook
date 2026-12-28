@@ -259,6 +259,13 @@ sh ./gradlew test --rerun-tasks
 
 Simple shell-launched Gradle forms such as `sh ./gradlew ...` and `bash ./gradlew ...` are supported. Shell-program forms such as `sh -c ...` or `bash -lc ...`, arbitrary command chains, pipelines, and redirects remain intentionally excluded.
 
+On macOS and Linux, the wrapper can also be an absolute path ending in `/gradlew`. Quote the whole path when it contains spaces, or escape the spaces with a backslash. Distill passes the original path and arguments to the shell unchanged.
+
+```sh
+/tmp/worktree/UA-android/gradlew -p /tmp/worktree/UA-android :application:testDevDebugUnitTest --console plain
+sh "/tmp/Android Client/gradlew" -p "/tmp/Android Client" :app:assembleDebug
+```
+
 If the run is large enough to benefit from compaction, you should see the absolute `distill-hook run-encoded` wrapper plus a `[distill#...]` recovery marker.
 
 ### Android projects

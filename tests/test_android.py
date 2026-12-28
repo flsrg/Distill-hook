@@ -41,6 +41,48 @@ def test_java_home_forms_preserve_the_command(prefix):
     assert select_filter(original).name == "gradle"
 
 
+@pytest.mark.parametrize(("prefix", "wrapper"), [
+    ("", "/tmp/history/client/UA-android/gradlew"),
+    ("", "/var/folders/xy/T//history/UA-android/gradlew"),
+    (READ_JDK + " ", "/private/var/folders/ab/T/run.12/client/UA-android/gradlew"),
+    (f"export {JDK} && ", '"/Users/dev/Android Projects (local)/gradlew"'),
+    ("", "sh '/home/dev/Проект Android/gradlew'"),
+    ("", r"/bin/bash /tmp/Android\ Client/gradlew"),
+    (JDK + " ", "/opt/builds/main@2/gradlew"),
+])
+def test_absolute_gradle_wrapper_preserves_shell_input(prefix, wrapper):
+    command = f'{wrapper} -p "/tmp/Android Client" :app:testDebugUnitTest --tests "example.Test"'
+    response = hook(prefix + command)
+    assert response
+    rewritten = response["hookSpecificOutput"]["updatedInput"]["command"]
+    original = decode_command(shlex.split(rewritten)[-1])
+    assert original == prefix + command or (rewritten.startswith(prefix) and original == command)
+    assert select_filter(original).name == "gradle"
+
+
+@pytest.mark.parametrize("command", [
+    "/tmp/project/gradlew-helper test",
+    "/tmp/project/notgradlew test",
+    "/tmp/project/gradlew/tool test",
+    "/tmp/project/gradlew.sh test",
+    "/tmp/project/gradle test",
+    "/tmp/Android Client/gradlew test",
+    '"/tmp/Android Client/gradlew"suffix test',
+    '"/tmp/Android Client/gradlew test',
+    '"/tmp/$(echo project)/gradlew" test',
+    "/tmp/*/gradlew test",
+    "echo /tmp/project/gradlew test",
+    "sh -c '/tmp/project/gradlew test'",
+    "/tmp/project/gradlew test | tail -10",
+    "/tmp/project/gradlew test > build.log",
+    "/tmp/project/gradlew test && echo done",
+    "/tmp/project/gradlew test --continuous",
+    "/tmp/project/gradlew :app:dependencies",
+])
+def test_absolute_gradle_wrapper_requires_literal_executable_and_safe_command(command):
+    assert hook(command) is None
+
+
 @pytest.mark.parametrize("command", [
     'export JAVA_HOME="$(echo bad)"; ' + GRADLE,
     READ_JDK.replace("home=//p", "home=//e") + " " + GRADLE,
