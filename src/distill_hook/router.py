@@ -14,11 +14,16 @@ SIMPLE_SHELL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 LOCAL_EXEC_PREFIX_RE = re.compile(r"^\.[/\\](?=[^/\\\s]+(?:\s|$))")
+_ENV_ASSIGNMENT = re.compile(
+    r"""^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\\\r\n]*"|'[^'\r\n]*'|[^\s'"\\]+)[ \t]+"""
+)
 
 
 def normalize_command(command: str) -> str:
     text = command.strip()
-    text = re.sub(r"^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)+", "", text)
+    # Match complete assignments only. Never split a quoted value on whitespace.
+    while assignment := _ENV_ASSIGNMENT.match(text):
+        text = text[assignment.end():]
     previous = None
     while text != previous:
         previous = text

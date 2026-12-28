@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 
 from .engine import distill_output
 from .executor import ShellSpec, run_command
 from .hook import decode_command, hook_main, install_codex_hook
 from .markers import parse_ref
+from .stats import print_stats, record
 from .store import OmissionStore
 
 
@@ -33,9 +35,15 @@ def run_encoded(
         with OmissionStore() as store:
             store.prune()
             result = distill_output(raw, command=command, store=store)
-            _write_bytes(result.output)
     except Exception:
+        record("passthrough", "storage_error")
         _write_bytes(raw)
+    else:
+        record(
+            "compacted" if result.distilled else "passthrough",
+            result.reason, result.filter_name, result.raw_tokens, result.compact_tokens,
+        )
+        _write_bytes(result.output)
     return code
 
 
@@ -73,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("codex-hook", help="Run the Codex PreToolUse hook on stdin")
 
+    stats = sub.add_parser("stats", help="Show aggregate hook decisions and estimated savings")
+    stats.add_argument("--json", action="store_true", help="Print counters as JSON")
+
     expand_p = sub.add_parser("expand", help="Restore full output from a distill marker")
     expand_p.add_argument("ref")
 
@@ -100,6 +111,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "codex-hook":
         return hook_main()
+    if args.command == "stats":
+        try:
+            print_stats(as_json=args.json)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"cannot read Distill statistics: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "expand":
         return expand(args.ref)
     if args.command == "install-hook":

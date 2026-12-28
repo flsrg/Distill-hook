@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from .executor import ShellSpec
+from .filters.android import GRADLE_COMMAND, KTLINT_COMMAND
 from .router import normalize_command, select_filter
+from .stats import record
 
 SHELL_TOOL_NAMES = {"shell_command", "Bash", "PowerShell", "Shell"}
 UNSAFE_META_RE = re.compile(r"(?:\$\(|`|\n|\r|&&|\|\||[;|&<>])")
@@ -27,12 +29,23 @@ SAFE_START_RE = re.compile(
     r"(?:npm|pnpm)\s+(?:test|build|run\s+(?:test|build))\b|"
     r"yarn\s+(?:test|build)\b|"
     r"git\s+(?:status|log|diff)\b|gh\s+pr\s+diff\b|"
-    r"(?:make|cmake|gradle|gradlew|mvn)\b|docker\s+(?:build|logs)\b|"
-    r"\./(?:[\w.-]+/)+gradlew(?=\s|$)|"
+    r"(?:make|cmake|mvn)\b|docker\s+(?:build|logs)\b|"
     r"terraform\s+plan\b|kubectl\s+logs\b|journalctl\b|"
     r"(?:rg|grep|find|fd|ls|tree)\b|tail\s+-n\b|cat\s+[^\s]+\.log\b"
     r")",
     re.IGNORECASE,
+)
+
+# The one supported command substitution only reads Android Studio's JDK property.
+# Keep it in the original shell. No user-supplied sed expressions or arbitrary paths.
+_JDK_READER = (
+    r'''"\$\((?:/usr/bin/)?sed -n 's/\^java\\?\.home=//p' '''
+    r'''(?:\./)?(?:[\w-]+/)*\.gradle/config\.properties\)"'''
+)
+_JDK_PATH = r"""(?:'/[\w./ +@-]+'|"/[\w./ +@-]+"|/[\w./+@-]+)"""
+_JAVA_SETUP = re.compile(
+    rf"^(?:export[ \t]+JAVA_HOME=(?:{_JDK_PATH}|{_JDK_READER})[ \t]*(?:&&|;|\n)[ \t]*"
+    rf"|JAVA_HOME={_JDK_READER}[ \t]+)"
 )
 
 _LOG_COMMAND_RE = re.compile(r"^(?:docker\s+logs|kubectl\s+logs|journalctl|tail\s+-n)\b", re.I)
@@ -91,20 +104,52 @@ def _is_long_running_mode(command: str) -> bool:
     return bool(_LOG_COMMAND_RE.search(command) and _FOLLOW_FLAG_RE.search(command))
 
 
-def should_rewrite(command: str) -> bool:
+def _skip_reason(command: str) -> str | None:
     stripped = command.strip()
     if not stripped or "distill-hook run-encoded" in stripped:
-        return False
+        return "empty_or_wrapped"
     if UNSAFE_META_RE.search(stripped):
-        return False
+        if ">" in stripped or "<" in stripped:
+            return "redirection"
+        if "$(" in stripped or "`" in stripped:
+            return "substitution"
+        if "|" in stripped and "||" not in stripped:
+            return "pipeline"
+        return "shell_syntax"
     normalized = normalize_command(stripped)
-    if not SAFE_START_RE.search(normalized):
-        return False
+    if GRADLE_COMMAND.match(normalized):
+        if re.search(r"(?:^|\s)(?:--continuous|-t)(?:\s|$)", normalized):
+            return "long_running"
+        if re.search(
+            r"(?:\s|:)(?:tasks|properties|dependencies|dependencyInsight|projects|help|"
+            r"buildEnvironment|signingReport|--dry-run|-m)(?=\s|$)", normalized,
+        ):
+            return "requested_report"
+    elif KTLINT_COMMAND.match(normalized):
+        if re.search(r"(?:^|\s)(?:--format|-F)(?:\s|=|$)", normalized):
+            return "mutating"
+    elif not SAFE_START_RE.search(normalized):
+        return "unsupported"
     if _is_long_running_mode(normalized):
-        return False
+        return "long_running"
     if re.search(r"\bfind\b.*\s-(?:exec|delete|execdir|ok)\b", normalized):
-        return False
-    return select_filter(normalized) is not None
+        return "mutating"
+    return None if select_filter(normalized) is not None else "unsupported"
+
+
+def should_rewrite(command: str) -> bool:
+    return _skip_reason(command) is None
+
+
+def _split_java_setup(command: str) -> tuple[str, str] | None:
+    match = _JAVA_SETUP.match(command)
+    if not match:
+        return None
+    tail = command[match.end():]
+    target = normalize_command(tail)
+    if not (GRADLE_COMMAND.match(target) or KTLINT_COMMAND.match(target)):
+        return None
+    return match.group(), tail
 
 
 def _split_safe_read_only_prelude(command: str) -> tuple[str, str] | None:
@@ -128,7 +173,7 @@ def _split_safe_read_only_prelude(command: str) -> tuple[str, str] | None:
     if args[3].startswith("-"):
         return None
 
-    return prelude, tail
+    return f"{prelude} && ", tail
 
 
 def _kind_for_path(path: str) -> str | None:
@@ -277,7 +322,7 @@ def rewritten_command(command: str, shell: ShellSpec) -> str:
     return f"{shlex.quote(executable)} {args}"
 
 
-def handle_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+def handle_payload(payload: dict[str, Any], *, track: bool = False) -> dict[str, Any] | None:
     if payload.get("hook_event_name") != "PreToolUse":
         return None
     tool_name = payload.get("tool_name")
@@ -289,28 +334,42 @@ def handle_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     command = tool_input.get("command")
     if not isinstance(command, str):
         return None
+    if re.match(r"^(?:\S*/)?distill-hook(?:\.exe)?\s+(?:stats|expand|run-encoded)\b", command):
+        return None
     shell = shell_for_tool(str(tool_name), tool_input)
     if shell is None:
+        if track:
+            record("skipped", "unknown_shell")
         return None
 
     rewrite_target = command
-    prelude: str | None = None
-    if not should_rewrite(command):
-        if shell.kind not in {"bash", "zsh", "sh"}:
-            return None
-        split = _split_safe_read_only_prelude(command)
-        if split is None:
-            return None
-        prelude, rewrite_target = split
-        if not should_rewrite(rewrite_target):
-            return None
+    prelude = ""
+    if shell.kind in {"bash", "zsh", "sh"}:
+        split = _split_java_setup(command) or _split_safe_read_only_prelude(command)
+        if split is not None:
+            prelude, rewrite_target = split
+
+    reason = _skip_reason(rewrite_target)
+    if reason:
+        if track:
+            command_start = normalize_command(rewrite_target)
+            family = None
+            if GRADLE_COMMAND.match(command_start):
+                family = "gradle"
+            elif KTLINT_COMMAND.match(command_start):
+                family = "ktlint"
+            record("skipped", reason, family)
+        return None
 
     permission_mode = payload.get("permission_mode")
     if permission_mode not in SAFE_PERMISSION_MODES and not allow_default_mode():
+        if track:
+            record("skipped", "permission_mode")
         return None
-    rewritten = rewritten_command(rewrite_target, shell)
-    if prelude is not None:
-        rewritten = f"{prelude} && {rewritten}"
+    rewritten = prelude + rewritten_command(rewrite_target, shell)
+    if track:
+        chosen = select_filter(rewrite_target)
+        record("wrapped", "eligible", chosen.name if chosen else None)
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -326,7 +385,7 @@ def hook_main() -> int:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             return 0
-        response = handle_payload(payload)
+        response = handle_payload(payload, track=True)
         if response is not None:
             json.dump(response, sys.stdout, separators=(",", ":"))
             sys.stdout.write("\n")

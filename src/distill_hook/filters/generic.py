@@ -11,7 +11,7 @@ class LintBuildFilter(OutputFilter):
     COMMAND_RE = re.compile(
         r"\b(?:ruff|eslint|mypy|pyright|tsc|cargo\s+(?:build|check|clippy)|"
         r"npm\s+run\s+build|pnpm\s+(?:build|run\s+build)|yarn\s+build|make|cmake|"
-        r"gradle|gradlew|mvn|docker\s+build|terraform\s+plan)\b",
+        r"mvn|docker\s+build|terraform\s+plan)\b",
         re.IGNORECASE,
     )
 

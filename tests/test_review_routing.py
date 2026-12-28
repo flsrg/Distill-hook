@@ -18,8 +18,8 @@ def test_simple_shell_launcher_normalizes_local_gradle_wrapper():
         == "gradlew connectedDebugAndroidTest"
     )
     assert normalize_command("/bin/sh ./gradlew test") == "gradlew test"
-    assert select_filter("sh ./gradlew test").name == "lint_build"
-    assert select_filter("bash ./gradlew connectedDebugAndroidTest").name == "lint_build"
+    assert select_filter("sh ./gradlew test").name == "gradle"
+    assert select_filter("bash ./gradlew connectedDebugAndroidTest").name == "gradle"
 
 
 def test_shell_program_flags_are_not_normalized_as_simple_launchers():

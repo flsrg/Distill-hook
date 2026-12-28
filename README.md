@@ -257,9 +257,42 @@ In a Gradle project, ask Codex to run the complete JVM test suite. A useful expl
 sh ./gradlew test --rerun-tasks
 ```
 
-Simple shell-launched Gradle forms such as `sh ./gradlew ...` and `bash ./gradlew ...` are supported. Shell-program forms such as `sh -c ...` or `bash -lc ...`, command chains, pipelines, and redirects remain intentionally excluded.
+Simple shell-launched Gradle forms such as `sh ./gradlew ...` and `bash ./gradlew ...` are supported. Shell-program forms such as `sh -c ...` or `bash -lc ...`, arbitrary command chains, pipelines, and redirects remain intentionally excluded.
 
 If the run is large enough to benefit from compaction, you should see the absolute `distill-hook run-encoded` wrapper plus a `[distill#...]` recovery marker.
+
+### Android projects
+
+Run one build or check per tool call. The wrapper captures both output streams, preserves the exit status and saves the complete log when it shortens the output. An agent can use any of these standalone examples in a project with an Android build under `UA-android/`.
+
+```sh
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./UA-android/gradlew -p UA-android :application:compileDevDebugKotlin --console plain
+
+export JAVA_HOME="/opt/jdk 21" && ./gradlew :app:testDebugUnitTest --tests 'example.PaymentTest'
+
+JAVA_HOME="$(sed -n 's/^java\.home=//p' UA-android/.gradle/config.properties)" ./UA-android/gradlew -p UA-android :application:testDevDebugUnitTest --tests 'example.PaymentTest'
+
+./UA-android/ktlint.jar --relative src/Example.kt
+```
+
+The property lookup assumes a plain `java.home` path in the local Gradle configuration file. For POSIX shells, the hook recognizes the exact read above and a literal absolute JDK path after `export JAVA_HOME=`, followed by `&&`, a semicolon or a newline and a single Gradle or ktlint command. The original shell evaluates that prefix. Other command substitutions pass through unchanged.
+
+The Gradle summary keeps requested task outcomes, build and test summaries, compiler diagnostics, failure context, report locations and a sample of warnings. Check the actual test report for execution counts, especially with `UP-TO-DATE`, `FROM-CACHE`, `SKIPPED` and `NO-SOURCE`. Continuous builds and common report tasks such as `dependencies` and `tasks` pass through. The ktlint summary samples findings per file and keeps the rule totals. Use `expand` to inspect all findings.
+
+### Local statistics
+
+```sh
+distill-hook stats
+distill-hook stats --json
+```
+
+Counters live in the same SQLite database as the saved outputs. The statistics table holds only aggregate counts by stage, filter and reason, plus estimated token totals. It contains no command strings, paths or logs. Set `DISTILL_HOOK_STATS=0` in the hook environment to disable recording. Counters begin with the first run of this version and survive log pruning. Writes are best-effort, including when SQLite is busy.
+
+- `wrapped` and `skipped` describe decisions before execution. Common skip reasons include `redirection`, `pipeline`, `substitution`, `permission_mode` and `unsupported`.
+- `compacted` and `passthrough` describe the wrapper's output after execution. Short results and results with low savings are returned unchanged. An interrupted wrapper may have no output record.
+- Count the two stages separately. Token estimates use four characters per token. They cover captured wrapper output only.
+
+The installed hook matches shell calls. It does not intercept MCP responses. Codex [hook documentation](https://learn.chatgpt.com/docs/hooks) currently lists `updatedMCPToolOutput` as unsupported. Select relevant fields at the MCP call site.
 
 # Restore omitted output
 
@@ -366,17 +399,18 @@ and restart the desktop app.
 
 - **tests:** pytest, Jest, Vitest, Cargo/nextest, Go test, npm/pnpm/yarn test
 - **Git:** status, log, diff, `gh pr diff`
-- **lint/build:** Ruff, ESLint, mypy, pyright, tsc, Cargo build/check/clippy, npm/pnpm/yarn build, make/CMake, Gradle/Gradle Wrapper, Maven, Docker build, Terraform plan
+- **Android:** Gradle, Gradle Wrapper, ktlint and executable ktlint JARs
+- **lint/build:** Ruff, ESLint, mypy, pyright, tsc, Cargo build/check/clippy, npm/pnpm/yarn build, make/CMake, Maven, Docker build, Terraform plan
 - **search/listing:** rg, grep, safe find/fd, ls/tree
 - **logs:** docker logs, kubectl logs, journalctl, common `.log`/tail reads
 
-The hook intentionally ignores unknown commands, command chains, pipelines, redirects, shell substitutions, multiline programs, long-running follow/watch modes, and mutating `find` actions. This keeps command mutation narrow and fail-open.
+The hook intentionally ignores unknown commands, arbitrary chains, pipelines, redirects, shell substitutions, multiline programs, long-running follow/watch modes, and mutating `find` actions. Narrow exceptions cover the JDK setup above and a read-only `sed -n 'N,Mp' file &&` prefix.
 
 # Safety model
 
 - **Pre-execution interception:** raw noisy output does not need to enter model context first.
 - **Fail open:** unsupported commands and internal failures leave the original tool call/output intact.
-- **Conservative rewrite grammar:** only single, recognized command families are wrapped; compound shell programs are passed through.
+- **Conservative rewrite grammar:** only a recognized command with an optional supported prefix can be wrapped.
 - **Approval-aware default:** normal/default approval mode is not rewritten unless the user explicitly opts in.
 - **Reversible:** raw bytes are stored before a recovery marker is emitted.
 - **Net-positive only:** compaction is returned only when it saves a meaningful amount.
