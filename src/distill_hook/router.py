@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import re
 
+from .android_setup import SIMPLE_SHELL_PREFIX_RE, android_setup_target
 from .filters import FILTERS
 from .filters.base import OutputFilter
 
 WRAPPER_PREFIX_RE = re.compile(
     r"^(?:(?:env\s+)?(?:uv\s+run|uvx|npx|pnpm\s+exec|poetry\s+run|python\s+-m)\s+)+",
-    re.IGNORECASE,
-)
-SIMPLE_SHELL_PREFIX_RE = re.compile(
-    r"^(?:(?:/usr/bin/|/bin/)?(?:sh|bash))\s+(?![\s-])",
     re.IGNORECASE,
 )
 LOCAL_EXEC_PREFIX_RE = re.compile(r"^\.[/\\](?=[^/\\\s]+(?:\s|$))")
@@ -20,7 +17,7 @@ _ENV_ASSIGNMENT = re.compile(
 
 
 def normalize_command(command: str) -> str:
-    text = command.strip()
+    text = (android_setup_target(command) or command).strip()
     # Match complete assignments only. Never split a quoted value on whitespace.
     while assignment := _ENV_ASSIGNMENT.match(text):
         text = text[assignment.end():]

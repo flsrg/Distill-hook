@@ -282,7 +282,17 @@ JAVA_HOME="$(sed -n 's/^java\.home=//p' UA-android/.gradle/config.properties)" .
 ./UA-android/ktlint.jar --relative src/Example.kt
 ```
 
-The property lookup assumes a plain `java.home` path in the local Gradle configuration file. For POSIX shells, the hook recognizes the exact read above and a literal absolute JDK path after `export JAVA_HOME=`, followed by `&&`, a semicolon or a newline and a single Gradle or ktlint command. The original shell evaluates that prefix. Other command substitutions pass through unchanged.
+The property lookup assumes a plain `java.home` path in the local Gradle configuration file. The exact lookup above is the only supported command substitution.
+
+In `sh`, `bash` and `zsh`, a Gradle or ktlint invocation can follow a sequence of simple assignments and `export` statements separated by semicolons, `&&` or newlines. Values can contain literal paths and simple references such as `$HOME` or `${D}`. A quoted wrapper path may start with a variable assigned in the same command.
+
+```sh
+export JAVA_HOME="$(sed -n 's/^java\.home=//p' UA-android/.gradle/config.properties)"; D=/tmp/check; W=$D/tree; SDK=$HOME/Library/Android/sdk; ./UA-android/gradlew -p UA-android :application:compileDevDebugKotlin
+
+D="$PWD"; export JAVA_HOME="/opt/jdk 21" && "$D/UA-android/gradlew" -p "$D/UA-android" :application:testDevDebugUnitTest --tests 'example.PaymentTest'
+```
+
+Distill runs the assignment list and the build together so local variables keep their original scope. It uses only the final build command to select the filter and omits the setup values from the saved command. Additional programs, pipelines and redirects still pass through without rewriting.
 
 The Gradle summary keeps requested task outcomes, build and test summaries, compiler diagnostics, failure context, report locations and a sample of warnings. Check the actual test report for execution counts, especially with `UP-TO-DATE`, `FROM-CACHE`, `SKIPPED` and `NO-SOURCE`. Continuous builds and common report tasks such as `dependencies` and `tasks` pass through. The ktlint summary samples findings per file and keeps the rule totals. Use `expand` to inspect all findings.
 
@@ -411,7 +421,7 @@ and restart the desktop app.
 - **search/listing:** rg, grep, safe find/fd, ls/tree
 - **logs:** docker logs, kubectl logs, journalctl, common `.log`/tail reads
 
-The hook intentionally ignores unknown commands, arbitrary chains, pipelines, redirects, shell substitutions, multiline programs, long-running follow/watch modes, and mutating `find` actions. Narrow exceptions cover the JDK setup above and a read-only `sed -n 'N,Mp' file &&` prefix.
+The hook intentionally ignores unknown commands, arbitrary chains, pipelines, redirects, shell substitutions, multiline programs, long-running follow/watch modes, and mutating `find` actions. Narrow exceptions cover the Android setup above and a read-only `sed -n 'N,Mp' file &&` prefix.
 
 # Safety model
 

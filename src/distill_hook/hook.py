@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .android_setup import JDK_READER, android_setup_target
 from .executor import ShellSpec
 from .filters.android import GRADLE_COMMAND, KTLINT_COMMAND
 from .router import normalize_command, select_filter
@@ -36,16 +37,10 @@ SAFE_START_RE = re.compile(
     re.IGNORECASE,
 )
 
-# The one supported command substitution only reads Android Studio's JDK property.
-# Keep it in the original shell. No user-supplied sed expressions or arbitrary paths.
-_JDK_READER = (
-    r'''"\$\((?:/usr/bin/)?sed -n 's/\^java\\?\.home=//p' '''
-    r'''(?:\./)?(?:[\w-]+/)*\.gradle/config\.properties\)"'''
-)
 _JDK_PATH = r"""(?:'/[\w./ +@-]+'|"/[\w./ +@-]+"|/[\w./+@-]+)"""
 _JAVA_SETUP = re.compile(
-    rf"^(?:export[ \t]+JAVA_HOME=(?:{_JDK_PATH}|{_JDK_READER})[ \t]*(?:&&|;|\n)[ \t]*"
-    rf"|JAVA_HOME={_JDK_READER}[ \t]+)"
+    rf"^(?:export[ \t]+JAVA_HOME=(?:{_JDK_PATH}|{JDK_READER})[ \t]*(?:&&|;|\n)[ \t]*"
+    rf"|JAVA_HOME={JDK_READER}[ \t]+)"
 )
 
 _LOG_COMMAND_RE = re.compile(r"^(?:docker\s+logs|kubectl\s+logs|journalctl|tail\s+-n)\b", re.I)
@@ -104,10 +99,14 @@ def _is_long_running_mode(command: str) -> bool:
     return bool(_LOG_COMMAND_RE.search(command) and _FOLLOW_FLAG_RE.search(command))
 
 
-def _skip_reason(command: str) -> str | None:
+def _skip_reason(command: str, *, posix: bool = True) -> str | None:
     stripped = command.strip()
     if not stripped or "distill-hook run-encoded" in stripped:
         return "empty_or_wrapped"
+    # Inspect only the final invocation. The original compound command must
+    # run in one shell so its non-exported variables still resolve.
+    if posix:
+        stripped = android_setup_target(stripped) or stripped
     if UNSAFE_META_RE.search(stripped):
         if ">" in stripped or "<" in stripped:
             return "redirection"
@@ -146,6 +145,8 @@ def _split_java_setup(command: str) -> tuple[str, str] | None:
     if not match:
         return None
     tail = command[match.end():]
+    if UNSAFE_META_RE.search(tail):
+        return None
     target = normalize_command(tail)
     if not (GRADLE_COMMAND.match(target) or KTLINT_COMMAND.match(target)):
         return None
@@ -344,12 +345,13 @@ def handle_payload(payload: dict[str, Any], *, track: bool = False) -> dict[str,
 
     rewrite_target = command
     prelude = ""
-    if shell.kind in {"bash", "zsh", "sh"}:
+    posix = shell.kind in {"bash", "zsh", "sh"}
+    if posix:
         split = _split_java_setup(command) or _split_safe_read_only_prelude(command)
         if split is not None:
             prelude, rewrite_target = split
 
-    reason = _skip_reason(rewrite_target)
+    reason = _skip_reason(rewrite_target, posix=posix and not prelude)
     if reason:
         if track:
             command_start = normalize_command(rewrite_target)

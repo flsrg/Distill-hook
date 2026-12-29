@@ -1,9 +1,13 @@
+import os
 import shlex
+import shutil
 
 import pytest
 
+from distill_hook.cli import main
 from distill_hook.engine import distill_output
-from distill_hook.hook import decode_command, handle_payload
+from distill_hook.executor import ShellSpec
+from distill_hook.hook import decode_command, handle_payload, should_rewrite
 from distill_hook.router import select_filter
 from distill_hook.store import OmissionStore
 
@@ -39,6 +43,114 @@ def test_java_home_forms_preserve_the_command(prefix):
     original = decode_command(shlex.split(rewritten)[-1])
     assert original == command or (rewritten.startswith(prefix) and original == GRADLE)
     assert select_filter(original).name == "gradle"
+
+
+SETUP = (
+    f"export {READ_JDK}; D=/tmp/uuax46298-final.test; H=hotfix/checkin_payment; "
+    "W=$D/tree; B=origin/release/7.4.1; O=UA-android/application/build/outputs; "
+    "SDK=$HOME/Library/Android/sdk; "
+)
+
+
+@pytest.mark.parametrize(("command", "family"), [
+    (SETUP + GRADLE + " --tests 'ua.CheckinTest' --continue", "gradle"),
+    (SETUP + "./UA-android/ktlint.jar --relative src/Foo.kt", "ktlint"),
+    (f"D='/tmp/Android Client' && export {JDK} &&\nsh ./gradlew -p \"$D\" test", "gradle"),
+    ('D=/tmp/work\nW="$D/tree"\n"$W/UA-android/gradlew" -p "$W/UA-android" test', "gradle"),
+    ('D=/tmp/work; "${D}/gradlew" test', "gradle"),
+    ('D=/tmp/work; B=$HOME/sdk; ' + READ_JDK.replace("JAVA_HOME=", "J=")
+     + '; export JAVA_HOME="$J" PATH="$J/bin:$B:$PATH"; M=build/mapping.txt; '
+       '"$D/UA-android/gradlew" -p "$D/UA-android" assembleDebug', "gradle"),
+])
+def test_android_setup_runs_with_the_original_command(command, family):
+    assert should_rewrite(command)
+    response = hook(command)
+    assert response
+    rewritten = response["hookSpecificOutput"]["updatedInput"]["command"]
+    decoded = decode_command(shlex.split(rewritten)[-1])
+    assert decoded == command
+    assert select_filter(decoded).name == family
+
+
+@pytest.mark.parametrize("command", [
+    SETUP + "echo test; " + GRADLE,
+    SETUP + "git status",
+    SETUP + "sh -c './gradlew test'",
+    SETUP + GRADLE + " | tail",
+    SETUP + GRADLE + " > build.log",
+    SETUP + GRADLE + " && echo done",
+    SETUP + GRADLE + "\nother",
+    SETUP + GRADLE + " --continuous",
+    SETUP + "./gradlew :app:dependencies",
+    SETUP + "./ktlint --format Main.kt",
+    SETUP + '"$UNSET/gradlew" test',
+    SETUP + '"$D/gradlew-helper" test',
+    SETUP + '"$D/gradlew" --dry-run',
+    SETUP + 'sh\n"$D/gradlew" test',
+    SETUP + "./gradlew test $(echo other)",
+    SETUP + "sh ./gradlew --watch",
+    SETUP + "./gradlew test; ./gradlew assembleDebug",
+    'D="/tmp/$(echo other)"; ' + GRADLE,
+    'D=$(pwd); ' + GRADLE,
+    'D=`pwd`; ' + GRADLE,
+    'D="${HOME:-/tmp}"; ' + GRADLE,
+    'D="unclosed; ' + GRADLE,
+    'D=/tmp || ' + GRADLE,
+    'D=/tmp; export -p; ' + GRADLE,
+    'D=/tmp; export JAVA_HOME="$(echo /jdk)"; ' + GRADLE,
+    'D=/tmp; ' + READ_JDK.replace("home=//p", "home=//e") + "; " + GRADLE,
+])
+def test_android_setup_does_not_broaden_allowed_commands(command):
+    assert not should_rewrite(command)
+    assert hook(command) is None
+
+
+@pytest.mark.parametrize(("kind", "mode"), [
+    ("powershell", "dontAsk"), ("cmd", "dontAsk"), ("bash", "default"),
+])
+def test_android_setup_respects_shell_and_permission_mode(monkeypatch, kind, mode):
+    monkeypatch.setenv("DISTILL_HOOK_ALLOW_DEFAULT_MODE", "0")
+    monkeypatch.setattr("distill_hook.hook.shell_for_tool", lambda *_: ShellSpec(kind, kind))
+    assert handle_payload({
+        "hook_event_name": "PreToolUse", "tool_name": "shell_command", "permission_mode": mode,
+        "tool_input": {"command": SETUP + GRADLE},
+    }) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+def test_compound_wrapper_keeps_local_variables_and_exit_code(shell, tmp_path, monkeypatch, capsys):
+    executable = shutil.which(shell)
+    if not executable:
+        pytest.skip(f"{shell} unavailable")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISTILL_HOOK_STORE", str(tmp_path / "store.db"))
+    monkeypatch.delenv("WORK", raising=False)
+    root = tmp_path / "Android Client"
+    root.mkdir()
+    wrapper = root / "gradlew"
+    wrapper.write_text(
+        '#!/bin/sh\n[ "$1" = "$JAVA_HOME/test" ] && [ -z "$WORK" ] || exit 99\n'
+        + 'echo "> Task :app:compile UP-TO-DATE"\n' * 120
+        + 'echo "BUILD FAILED in 3s" >&2\nexit 17\n'
+    )
+    wrapper.chmod(0o755)
+    command = 'WORK="Android Client"; export JAVA_HOME="$WORK/jdk"; "$WORK/gradlew" "$WORK/jdk/test"'
+    response = handle_payload({
+        "hook_event_name": "PreToolUse", "tool_name": "shell_command", "permission_mode": "dontAsk",
+        "tool_input": {"command": command, "shell": executable},
+    })
+    assert response
+    rewritten = response["hookSpecificOutput"]["updatedInput"]["command"]
+    assert main(shlex.split(rewritten)[1:]) == 17
+    summary = capsys.readouterr().out
+    assert "[distill#" in summary and "BUILD FAILED" in summary
+    assert main(["expand", summary]) == 0
+    full = capsys.readouterr().out
+    assert full.count("UP-TO-DATE") == 120 and full.endswith("BUILD FAILED in 3s\n")
+    with OmissionStore(tmp_path / "store.db") as store:
+        saved, = store.conn.execute("SELECT command FROM omissions").fetchone()
+        assert "WORK=" not in saved
 
 
 @pytest.mark.parametrize(("prefix", "wrapper"), [

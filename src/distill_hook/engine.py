@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .android_setup import android_setup_target
 from .budget import estimate_tokens
 from .markers import render_marker
 from .router import select_filter
@@ -22,6 +23,8 @@ class DistillResult:
 
 
 def distill_output(raw: bytes, *, command: str, store: OmissionStore) -> DistillResult:
+    # Exclude setup values from both task matching and the saved command.
+    command = android_setup_target(command) or command
     text = raw.decode("utf-8", errors="replace")
     raw_tokens = estimate_tokens(text)
     chosen = select_filter(command)
