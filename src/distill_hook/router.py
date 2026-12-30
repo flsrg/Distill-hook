@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 
-from .android_setup import SIMPLE_SHELL_PREFIX_RE, android_setup_target
+from .android_setup import android_setup_target
 from .filters import FILTERS
+from .filters.android import SIMPLE_SHELL_PREFIX_RE
 from .filters.base import OutputFilter
 
 WRAPPER_PREFIX_RE = re.compile(

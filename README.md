@@ -290,9 +290,46 @@ In `sh`, `bash` and `zsh`, a Gradle or ktlint invocation can follow a sequence o
 export JAVA_HOME="$(sed -n 's/^java\.home=//p' UA-android/.gradle/config.properties)"; D=/tmp/check; W=$D/tree; SDK=$HOME/Library/Android/sdk; ./UA-android/gradlew -p UA-android :application:compileDevDebugKotlin
 
 D="$PWD"; export JAVA_HOME="/opt/jdk 21" && "$D/UA-android/gradlew" -p "$D/UA-android" :application:testDevDebugUnitTest --tests 'example.PaymentTest'
+
+m=app/src/main; t=app/src/test; JAVA_HOME="$(sed -n 's/^java\.home=//p' UA-android/.gradle/config.properties)" ./UA-android/gradlew -p UA-android :application:compileDevDebugKotlin
 ```
 
-Distill runs the assignment list and the build together so local variables keep their original scope. It uses only the final build command to select the filter and omits the setup values from the saved command. Additional programs, pipelines and redirects still pass through without rewriting.
+Distill runs the assignment list and the build together so local variables keep their original scope. A final inline `JAVA_HOME=...` applies to that invocation only. Distill uses the final build command to select the filter and omits the setup values from the saved command. Arbitrary programs, pipelines and redirects still pass through without rewriting.
+
+### Gradle in Docker
+
+For POSIX shells the hook recognizes a foreground `docker run` or `docker exec` with Gradle as the container command. It executes the original command unchanged. Only the Gradle portion is used for filtering and saved command metadata. The full log may still contain values printed by the build.
+
+```sh
+docker run --rm --platform linux/amd64 --network none \
+  --volume "$PWD:/workspace" --volume android-screenshot-gradle:/opt/gradle-home \
+  --volume android-screenshot-maven:/root/.m2 --workdir /workspace/UA-android \
+  android-screenshot:local ./gradlew :uikit:compileDebugKotlin --offline --console plain
+
+docker exec -w /workspace builder ./gradlew :app:testDebugUnitTest
+```
+
+Use `"$PWD:/workspace"` for a bind mount. Unknown Docker options, detached or interactive sessions, entrypoint overrides, shell programs such as `sh -c`, and command substitutions in Docker arguments pass through. The usual Gradle exclusions, including continuous builds and report tasks, still apply.
+
+#### Optional project helpers
+
+For projects that define a Docker function before running a single build, a user can register a reviewed setup in `$CODEX_HOME/distill-hook/docker-gradle.json` (default `~/.codex/distill-hook/docker-gradle.json`). The file is optional. Each key is the lowercase SHA-256 digest of the exact UTF-8 setup block, excluding the final invocation and trailing newlines. Review the full block before registering it. A matching setup can run under the hook's normal permission settings.
+
+```json
+{
+  "<digest of the reviewed function setup>": {
+    "commands": ["snapshots offline verify"],
+    "source": "docs/build.md"
+  },
+  "<digest of a reviewed image check>": {
+    "commands": ["docker run"]
+  }
+}
+```
+
+The last line must begin with a registered prefix followed by Gradle arguments. Use `docker run` for a direct Docker command following an image check. The hook still checks that command's options, image and executable.
+
+The optional `source` field also permits a matching guide loader of the exact form `eval "$(sed -n '12,/^}/p' docs/build.md)" || exit 1` on the preceding line. The starting line may vary. Distill reads the specified block within the working directory and checks its digest before wrapping. It embeds that verified text in a shell group with the same failure guard. The hook runs neither `sed` nor `eval` to inspect the guide. A changed block or an unregistered invocation passes through.
 
 The Gradle summary keeps requested task outcomes, build and test summaries, compiler diagnostics, failure context, report locations and a sample of warnings. Check the actual test report for execution counts, especially with `UP-TO-DATE`, `FROM-CACHE`, `SKIPPED` and `NO-SOURCE`. Continuous builds and common report tasks such as `dependencies` and `tasks` pass through. The ktlint summary samples findings per file and keeps the rule totals. Use `expand` to inspect all findings.
 

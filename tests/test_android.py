@@ -53,6 +53,9 @@ SETUP = (
 
 
 @pytest.mark.parametrize(("command", "family"), [
+    ("m=app/src/main; t=app/src/test; p=docs/plan.md; " + READ_JDK + " " + GRADLE, "gradle"),
+    ('D=/tmp/project; ' + JDK + ' "$D/gradlew" test', "gradle"),
+    ('m=app/src; CI=1 ' + READ_JDK + ' ./ktlint "$m/Foo.kt"', "ktlint"),
     (SETUP + GRADLE + " --tests 'ua.CheckinTest' --continue", "gradle"),
     (SETUP + "./UA-android/ktlint.jar --relative src/Foo.kt", "ktlint"),
     (f"D='/tmp/Android Client' && export {JDK} &&\nsh ./gradlew -p \"$D\" test", "gradle"),
@@ -72,7 +75,29 @@ def test_android_setup_runs_with_the_original_command(command, family):
     assert select_filter(decoded).name == family
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell")
+def test_inline_jdk_stays_scoped_to_the_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISTILL_HOOK_STORE", str(tmp_path / "db"))
+    config = tmp_path / "UA-android/.gradle"
+    config.mkdir(parents=True)
+    (config / "config.properties").write_text("java.home=/opt/Java Home\n")
+    wrapper = config.parent / "gradlew"
+    wrapper.write_text('#!/bin/sh\nprintf "%s:%s" "$JAVA_HOME" "$1"\nexit 13\n')
+    wrapper.chmod(0o755)
+    command = "m=module; t=tests; " + READ_JDK + ' ./UA-android/gradlew "$m/$t"'
+    rewritten = hook(command)["hookSpecificOutput"]["updatedInput"]["command"]
+    assert main(shlex.split(rewritten)[1:]) == 13
+    assert capsys.readouterr().out == "/opt/Java Home:module/tests"
+
+
 @pytest.mark.parametrize("command", [
+    "D=/tmp; export " + JDK + " ./gradlew test",
+    "D=/tmp; " + READ_JDK + " ./gradlew --continuous",
+    "D=/tmp; " + READ_JDK + " ./gradlew test | cat",
+    "D=/tmp; " + READ_JDK + " echo ./gradlew test",
+    'D=/tmp; JAVA_HOME="$(pwd)" ./gradlew test',
+    'D=/tmp; W=/other "$W/gradlew" test',
     SETUP + "echo test; " + GRADLE,
     SETUP + "git status",
     SETUP + "sh -c './gradlew test'",

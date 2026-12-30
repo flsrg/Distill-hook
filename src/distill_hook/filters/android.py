@@ -6,6 +6,10 @@ from collections import Counter
 from .base import FilterResult, OutputFilter, is_error_line
 
 
+SIMPLE_SHELL_PREFIX_RE = re.compile(
+    r"^(?:(?:/usr/bin/|/bin/)?(?:sh|bash))[ \t]+(?![\s-])",
+    re.IGNORECASE,
+)
 _LOCAL_PATH = r"(?:\./(?:[\w.-]+/)*)?"
 # Match a literal executable only. Spaces need quoting or a shell escape.
 _ABSOLUTE_WRAPPER = (
@@ -43,7 +47,14 @@ class GradleFilter(OutputFilter):
         warnings: dict[str, int] = {}
         tasks = 0
         last_task = None
+        problem_start = None
         for i, line in enumerate(lines):
+            if line.startswith("* "):
+                # Deeply nested Gradle service errors end with the actual
+                # cause and lock details, well past the first diagnostic.
+                if problem_start is not None:
+                    keep.update(range(max(problem_start, i - 8), i))
+                problem_start = i if line.startswith("* What went wrong:") else None
             task = _TASK.match(line)
             if task:
                 tasks += 1

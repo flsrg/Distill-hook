@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .android_setup import JDK_READER, android_setup_target
+from .docker_gradle import freeze_guide_setup
 from .executor import ShellSpec
 from .filters.android import GRADLE_COMMAND, KTLINT_COMMAND
 from .router import normalize_command, select_filter
@@ -107,6 +108,8 @@ def _skip_reason(command: str, *, posix: bool = True) -> str | None:
     # run in one shell so its non-exported variables still resolve.
     if posix:
         stripped = android_setup_target(stripped) or stripped
+    elif re.match(r"docker\s+(?:run|exec)\b", stripped):
+        return "unsupported"
     if UNSAFE_META_RE.search(stripped):
         if ">" in stripped or "<" in stripped:
             return "redirection"
@@ -347,6 +350,9 @@ def handle_payload(payload: dict[str, Any], *, track: bool = False) -> dict[str,
     prelude = ""
     posix = shell.kind in {"bash", "zsh", "sh"}
     if posix:
+        if command.lstrip().startswith("eval "):
+            cwd = Path(tool_input.get("workdir") or payload.get("cwd") or os.getcwd())
+            rewrite_target = freeze_guide_setup(command, cwd)
         split = _split_java_setup(command) or _split_safe_read_only_prelude(command)
         if split is not None:
             prelude, rewrite_target = split
